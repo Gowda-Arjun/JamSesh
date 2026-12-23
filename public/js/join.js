@@ -53,7 +53,8 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
     startBtn.disabled = true;
 
     const init = () => {
-        ws = new WebSocket("wss://jamsesh-8wui.onrender.com");
+        const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+        ws = new WebSocket(`${wsProtocol}//${window.location.host}`);
         ws.onopen = () => {
             console.log("Websocket connected");
         };

@@ -18,7 +18,8 @@ const ADAPTATION_INTERVAL_MS = 5000; // check network every 5 seconds
 const localAudio = document.getElementById('localAudio');
 //initialization and creation of websocket connection
 const init = () => {
-    ws = new WebSocket("wss://jamsesh-8wui.onrender.com");
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    ws = new WebSocket(`${wsProtocol}//${window.location.host}`);
     ws.onopen = () => {
         console.log("Websocket connected");
     };

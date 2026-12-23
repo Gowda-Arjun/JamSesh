@@ -1,7 +1,8 @@
 document.addEventListener('DOMContentLoaded', () => {
     let roomCode = null;
     let validity = false;
-    const ws = new WebSocket("wss://jamsesh-8wui.onrender.com");
+    const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
+    const ws = new WebSocket(`${wsProtocol}//${window.location.host}`);
 
     ws.onopen = () => console.log("Navigation WebSocket connected");
 
