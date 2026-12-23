@@ -248,9 +248,15 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
                 console.warn("Remote audio element not found");
             }
 
+            const peer = peerConnections[peerId];
+            if (peer && peer.audioCtx) {
+                peer.audioCtx.close().catch(() => {});
+            }
+
             const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
             const source = audioCtx.createMediaStreamSource(event.streams[0]);
-            source.connect(audioCtx.destination);
+            const maxDelaySec = Math.max(1, FIXED_DELAY_MS / 1000);
+            const delayNode = audioCtx.createDelay(maxDelaySec);
 
             // === Synchronized playback ===
             // Goal: every listener plays the same audio packet at the same wall-clock
@@ -260,29 +266,28 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
             //   latency   = server_time_now - hostOfferServerTime
             //             = how long it took audio data to travel host → this listener
             //   delayMs   = FIXED_DELAY_MS - latency
-            //             = how long this listener must wait before starting playback
+            //             = how long this listener must buffer live audio in DelayNode
             //
-            // Example:
-            //   Listener A: latency=150ms → wait 250ms
-            //   Listener B: latency=300ms → wait 100ms
-            //   Both start playing at the same absolute moment.
-            //
-            // If latency >= FIXED_DELAY_MS the listener is already behind; play immediately.
+            // If latency >= FIXED_DELAY_MS the listener is already behind; play with 0ms buffer.
 
             const serverTimeNow = Date.now() + timeOffset;
             const latency = (hostOfferServerTime != null)
                 ? Math.max(0, serverTimeNow - hostOfferServerTime)
                 : 0;
             const delayMs = Math.max(0, FIXED_DELAY_MS - latency);
+            const delaySec = Math.min(maxDelaySec, delayMs / 1000);
+
+            delayNode.delayTime.setValueAtTime(delaySec, audioCtx.currentTime);
+            source.connect(delayNode);
+            delayNode.connect(audioCtx.destination);
+
+            if (peer) {
+                peer.audioCtx = audioCtx;
+                peer.delayNode = delayNode;
+            }
 
             console.log(`[sync] hostOfferServerTime=${hostOfferServerTime}, serverTimeNow=${serverTimeNow}, latency=${latency}ms, delayMs=${delayMs}ms`);
-
-            audioCtx.suspend().then(() => {
-                setTimeout(() => {
-                    audioCtx.resume();
-                    console.log(`[sync] Resumed AudioContext after ${delayMs}ms delay (latency was ${latency}ms).`);
-                }, delayMs);
-            });
+            console.log(`[sync] Applied ${delayMs}ms DelayNode buffer (latency was ${latency}ms).`);
         }
 
         pc.onconnectionstatechange = () => {
@@ -383,6 +388,9 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
 
             if (peer.syncInterval) {
                 clearInterval(peer.syncInterval);
+            }
+            if (peer.audioCtx) {
+                peer.audioCtx.close().catch(() => {});
             }
             if (peer.pc) {
                 peer.pc.close();
