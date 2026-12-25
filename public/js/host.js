@@ -7,6 +7,43 @@ let allParticipants = [];
 
 const iceServers = [];
 
+// === Time sync setup ===
+let ts = null;
+let timeOffset = 0;
+
+function initTimeSync() {
+    const setupTimesync = () => {
+        if (typeof timesync === 'undefined' || ts) return;
+        ts = timesync.create({
+            server: '/timesync',
+            interval: 5000
+        });
+        ts.on('change', (offset) => {
+            timeOffset = offset;
+            console.log('Host clock offset from server:', offset, 'ms');
+        });
+    };
+
+    if (typeof timesync !== 'undefined') {
+        setupTimesync();
+        return;
+    }
+
+    const script = document.createElement('script');
+    script.src = '/timesync/timesync.min.js';
+    script.onload = setupTimesync;
+    script.onerror = (err) => {
+        console.warn('Failed to load timesync client; falling back to local clock:', err);
+    };
+    document.head.appendChild(script);
+}
+
+function getServerTime() {
+    return ts ? ts.now() : Date.now() + timeOffset;
+}
+
+initTimeSync();
+
 const BITRATE_LEVELS = {
     HIGH: 192000,   // 192 kbps 
     MEDIUM: 96000, 
@@ -264,7 +301,8 @@ async function createAndSendOffer(targetClientId) {
         type: 'offer',
         to: targetClientId,
         sdp: pc.localDescription,
-        from: clientId
+        from: clientId,
+        hostServerTime: getServerTime()
     }));
     console.log(`Offer sent to ${targetClientId}`);
 }
