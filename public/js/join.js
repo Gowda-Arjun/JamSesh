@@ -230,24 +230,26 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
             // plays audio
             console.log('Remote track received', event.streams[0]);
 
-            if (remoteAudio) {
-                remoteAudio.srcObject = event.streams[0];
-                remoteAudio.play()
-                    .catch(e => {
-                        console.warn("Autoplay was blocked. User must interact with the page first.", e.name);
-                    });
-            } else {
-                console.warn("Remote audio element not found");
-            }
-
             const peer = peerConnections[peerId];
             if (peer && peer.syncInterval) {
                 clearInterval(peer.syncInterval);
                 peer.syncInterval = null;
             }
+            if (peer && peer.sinkAudio) {
+                peer.sinkAudio.srcObject = null;
+                peer.sinkAudio = null;
+            }
             if (peer && peer.audioCtx) {
                 peer.audioCtx.close().catch(() => {});
             }
+
+            // Attach the raw WebRTC stream to a muted off-DOM audio element so Chromium
+            // keeps pumping audio into MediaStreamAudioSourceNode without playing
+            // un-delayed raw audio alongside the DelayNode output.
+            const sinkAudio = new Audio();
+            sinkAudio.muted = true;
+            sinkAudio.srcObject = event.streams[0];
+            sinkAudio.play().catch(() => {});
 
             const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
             const source = audioCtx.createMediaStreamSource(event.streams[0]);
@@ -259,9 +261,22 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
             const initialDelaySec = Math.min(maxDelaySec, FIXED_DELAY_MS / 1000);
             delayNode.delayTime.setValueAtTime(initialDelaySec, audioCtx.currentTime);
             source.connect(delayNode);
-            delayNode.connect(audioCtx.destination);
+
+            if (remoteAudio) {
+                const delayedDestination = audioCtx.createMediaStreamDestination();
+                delayNode.connect(delayedDestination);
+                remoteAudio.srcObject = delayedDestination.stream;
+                remoteAudio.play()
+                    .catch(e => {
+                        console.warn("Autoplay was blocked. User must interact with the page first.", e.name);
+                    });
+            } else {
+                console.warn("Remote audio element not found; falling back to AudioContext destination.");
+                delayNode.connect(audioCtx.destination);
+            }
 
             if (peer) {
+                peer.sinkAudio = sinkAudio;
                 peer.audioCtx = audioCtx;
                 peer.delayNode = delayNode;
                 peer.prevJitterBufferDelay = null;
@@ -493,6 +508,9 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
 
             if (peer.syncInterval) {
                 clearInterval(peer.syncInterval);
+            }
+            if (peer.sinkAudio) {
+                peer.sinkAudio.srcObject = null;
             }
             if (peer.audioCtx) {
                 peer.audioCtx.close().catch(() => {});
