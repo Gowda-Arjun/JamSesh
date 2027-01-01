@@ -38,6 +38,8 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
     let startCall = false;
     const iceServers = [];
     let allParticipants = [];
+    let unlockedAudioCtx = null;
+    let enableAudioBtn = null;
 
     const BITRATE_LEVELS = {
         HIGH: 192000,   // 192 kbps 
@@ -51,7 +53,107 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
 
     startBtn.disabled = true;
 
+    function getOrCreateEnableAudioButton() {
+        if (enableAudioBtn) return enableAudioBtn;
+        const controls = document.getElementById('controls');
+        if (!controls) return null;
+
+        enableAudioBtn = document.createElement('button');
+        enableAudioBtn.id = 'enableAudioBtn';
+        enableAudioBtn.textContent = 'Enable Audio';
+        enableAudioBtn.style.display = 'none';
+        enableAudioBtn.addEventListener('click', () => {
+            resumeSuspendedAudio();
+        });
+        controls.prepend(enableAudioBtn);
+        return enableAudioBtn;
+    }
+
+    function hasSuspendedAudioContext() {
+        return Object.values(peerConnections).some(
+            peer => peer && peer.audioCtx && peer.audioCtx.state === 'suspended'
+        );
+    }
+
+    function updateEnableAudioButtonVisibility() {
+        const shouldShow = hasSuspendedAudioContext();
+        const btn = shouldShow ? getOrCreateEnableAudioButton() : enableAudioBtn;
+        if (btn) {
+            btn.style.display = shouldShow ? 'inline-block' : 'none';
+        }
+    }
+
+    function resumeSuspendedAudio() {
+        const activePeersWithCtx = Object.values(peerConnections).filter(
+            peer => peer && peer.audioCtx && peer.audioCtx.state !== 'closed'
+        );
+
+        if (activePeersWithCtx.length > 0) {
+            for (const peer of activePeersWithCtx) {
+                if (peer.audioCtx.state === 'suspended') {
+                    peer.audioCtx.resume()
+                        .then(() => updateEnableAudioButtonVisibility())
+                        .catch(e => {
+                            console.warn('[audio] Failed to resume AudioContext:', e);
+                            updateEnableAudioButtonVisibility();
+                        });
+                }
+            }
+            if (remoteAudio && remoteAudio.srcObject && remoteAudio.paused) {
+                remoteAudio.play().catch(() => {});
+            }
+            return;
+        }
+
+        const AudioCtxCtor = window.AudioContext || window.webkitAudioContext;
+        if (!AudioCtxCtor) return;
+
+        if (!unlockedAudioCtx || unlockedAudioCtx.state === 'closed') {
+            unlockedAudioCtx = new AudioCtxCtor();
+        }
+        if (unlockedAudioCtx.state === 'suspended') {
+            unlockedAudioCtx.resume().catch(() => {});
+        }
+    }
+
+    function cleanupPeer(peerId) {
+        const peer = peerConnections[peerId];
+        if (!peer) return;
+
+        if (peer.monitorInterval) {
+            clearInterval(peer.monitorInterval);
+            peer.monitorInterval = null;
+        }
+        if (peer.syncInterval) {
+            clearInterval(peer.syncInterval);
+            peer.syncInterval = null;
+        }
+        if (peer.sinkAudio) {
+            peer.sinkAudio.srcObject = null;
+            peer.sinkAudio = null;
+        }
+        if (peer.audioCtx) {
+            peer.audioCtx.onstatechange = null;
+            if (peer.audioCtx.state !== 'closed') {
+                peer.audioCtx.close().catch(() => {});
+            }
+            peer.audioCtx = null;
+        }
+        if (peer.pc) {
+            peer.pc.close();
+        }
+        delete peerConnections[peerId];
+        updateEnableAudioButtonVisibility();
+    }
+
     const init = () => {
+        const handleUserGesture = () => {
+            resumeSuspendedAudio();
+        };
+        document.addEventListener('click', handleUserGesture);
+        document.addEventListener('keydown', handleUserGesture);
+        document.addEventListener('touchstart', handleUserGesture, { passive: true });
+
         const wsProtocol = window.location.protocol === 'https:' ? 'wss:' : 'ws:';
         ws = new WebSocket(`${wsProtocol}//${window.location.host}`);
         ws.onopen = () => {
@@ -141,8 +243,10 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
                     window.updateParticipantList(allParticipants);
                 }
                 if (peerConnections[leavingParticipant.id]) {
-                    peerConnections[leavingParticipant.id].close();
-                    delete peerConnections[leavingParticipant.id];
+                    cleanupPeer(leavingParticipant.id);
+                    if (Object.keys(peerConnections).length === 0 && remoteAudio) {
+                        remoteAudio.srcObject = null;
+                    }
                 }
                 break;
             }
@@ -246,10 +350,21 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
                 peer.syncInterval = null;
             }
             if (peer && peer.audioCtx) {
+                peer.audioCtx.onstatechange = null;
                 peer.audioCtx.close().catch(() => {});
             }
 
-            const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            let audioCtx;
+            if (unlockedAudioCtx && unlockedAudioCtx.state !== 'closed') {
+                audioCtx = unlockedAudioCtx;
+                unlockedAudioCtx = null;
+            } else {
+                audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+            }
+            audioCtx.onstatechange = () => {
+                updateEnableAudioButtonVisibility();
+            };
+
             const source = audioCtx.createMediaStreamSource(event.streams[0]);
             const maxDelaySec = Math.max(1, FIXED_DELAY_MS / 1000);
             const delayNode = audioCtx.createDelay(maxDelaySec);
@@ -272,6 +387,13 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
                     updateAudioSyncDelay(peerId);
                 }, SYNC_INTERVAL_MS);
             }
+
+            if (audioCtx.state === 'suspended') {
+                audioCtx.resume()
+                    .then(() => updateEnableAudioButtonVisibility())
+                    .catch(() => updateEnableAudioButtonVisibility());
+            }
+            updateEnableAudioButtonVisibility();
 
             console.log(`[sync] Applied initial ${FIXED_DELAY_MS}ms DelayNode buffer; polling steady-state RTT every ${SYNC_INTERVAL_MS}ms.`);
             if (pc.connectionState === 'connected') {
@@ -484,23 +606,12 @@ loadScript("https://unpkg.com/timesync/dist/timesync.min.js").then(() => {
         isCallInProgress = false;
 
         // loop and clear intervals before closing connections
-        for (const id in peerConnections) {
-            const peer = peerConnections[id];
-
-            if (peer.monitorInterval) {
-                clearInterval(peer.monitorInterval);
-            }
-
-            if (peer.syncInterval) {
-                clearInterval(peer.syncInterval);
-            }
-            if (peer.audioCtx) {
-                peer.audioCtx.close().catch(() => {});
-            }
-            if (peer.pc) {
-                peer.pc.close();
-            }
-            delete peerConnections[id];
+        for (const id of Object.keys(peerConnections)) {
+            cleanupPeer(id);
+        }
+        if (unlockedAudioCtx && unlockedAudioCtx.state !== 'closed') {
+            unlockedAudioCtx.close().catch(() => {});
+            unlockedAudioCtx = null;
         }
 
         if (remoteAudio) remoteAudio.srcObject = null;
