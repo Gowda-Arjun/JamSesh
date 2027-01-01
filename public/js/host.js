@@ -2,9 +2,11 @@ let ws;
 let clientId = null;
 const peerConnections = {};
 let localStream;
+let localAudioCtx = null;
 let isCallInProgress = false;
 let allParticipants = []; 
 
+const FIXED_DELAY_MS = 400; // must match join.js target alignment delay
 const iceServers = [];
 
 // === Time sync setup ===
@@ -107,7 +109,7 @@ const init = () => {
             // stopping the video track
             localStream.getVideoTracks().forEach(track => track.stop());
             console.log("Master has acquired local audio stream.");
-            localAudio.srcObject = localStream;
+            setupDelayedLocalMonitoring(localStream);
             console.log("Sending offers to all existing clients:", allParticipants);
         for (const participant of allParticipants) {
             if (participant.id !== clientId) {
@@ -410,6 +412,42 @@ async function monitorAndAdaptBitrate(peerId) {
     }
 }
 
+function setupDelayedLocalMonitoring(stream) {
+    if (localAudioCtx) {
+        localAudioCtx.close().catch(() => {});
+        localAudioCtx = null;
+    }
+
+    if (!localAudio) {
+        return;
+    }
+
+    // Keep local host monitoring muted by default to avoid echo/feedback loops
+    // when capturing system/tab audio. If the host unmutes #localAudio, it plays
+    // delayed by FIXED_DELAY_MS so it stays aligned with listeners.
+    localAudio.muted = true;
+
+    if (!stream || stream.getAudioTracks().length === 0) {
+        localAudio.srcObject = null;
+        return;
+    }
+
+    const audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+    const source = audioCtx.createMediaStreamSource(stream);
+    const maxDelaySec = Math.max(1, FIXED_DELAY_MS / 1000);
+    const delayNode = audioCtx.createDelay(maxDelaySec);
+    const delaySec = Math.min(maxDelaySec, FIXED_DELAY_MS / 1000);
+    delayNode.delayTime.setValueAtTime(delaySec, audioCtx.currentTime);
+
+    const delayedDestination = audioCtx.createMediaStreamDestination();
+    source.connect(delayNode);
+    delayNode.connect(delayedDestination);
+
+    localAudioCtx = audioCtx;
+    localAudio.srcObject = delayedDestination.stream;
+    console.log(`[sync] Host local monitoring buffered by ${FIXED_DELAY_MS}ms (muted by default).`);
+}
+
 function endCall() {
     if (!isCallInProgress) {
         return;
@@ -430,6 +468,10 @@ function endCall() {
         delete peerConnections[id];
     }
     
+    if (localAudioCtx) {
+        localAudioCtx.close().catch(() => {});
+        localAudioCtx = null;
+    }
     if (localStream) {
         localStream.getTracks().forEach(track => track.stop());
         localStream = null;
